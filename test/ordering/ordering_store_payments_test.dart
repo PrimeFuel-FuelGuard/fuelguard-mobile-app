@@ -533,4 +533,266 @@ void main() {
       },
     );
   });
+
+  group('provider payments', () {
+    /// Deja a un distribuidor con [rows] cargadas, con el filtro de estado indicado.
+    Future<void> loadedProvider(
+      List<ProviderPayment> rows, {
+      String status = '',
+    }) async {
+      api.providerRows = rows;
+      startAs(await providerIam());
+      store.loadProviderPayments(status: status);
+      await settle();
+    }
+
+    group('loadProviderPayments', () {
+      test('loads every payment of the provider without a filter', () async {
+        await loadedProvider([
+          providerPaymentRow(id: 1),
+          providerPaymentRow(id: 2, status: PaymentStatus.completed),
+        ]);
+
+        expect(api.providerPaymentCalls, [
+          (providerId: providerCompanyId, status: null),
+        ]);
+        expect([for (final p in store.providerPayments) p.id], [1, 2]);
+        expect(store.error, isNull);
+      });
+
+      test('sends the status filter to the API', () async {
+        await loadedProvider([
+          providerPaymentRow(id: 1),
+          providerPaymentRow(id: 2, status: PaymentStatus.completed),
+        ], status: PaymentStatus.completed);
+
+        expect(api.providerPaymentCalls.single.status, PaymentStatus.completed);
+        expect([for (final p in store.providerPayments) p.id], [2]);
+      });
+
+      test('treats an empty filter as no filter', () async {
+        await loadedProvider([providerPaymentRow()], status: '');
+
+        expect(api.providerPaymentCalls.single.status, isNull);
+      });
+
+      test('sets errors.http-403 when the user has no provider id', () async {
+        startAs(await providerIam(providerId: null));
+
+        store.loadProviderPayments();
+        await settle();
+
+        expect(store.error, 'errors.http-403');
+        expect(store.providerPayments, isEmpty);
+        expect(api.providerPaymentCalls, isEmpty);
+      });
+
+      test('maps the HTTP status when the API fails', () async {
+        api.providerPaymentsError = const ApiException('HTTP 500', status: 500);
+        startAs(await providerIam());
+
+        store.loadProviderPayments();
+        await settle();
+
+        expect(store.error, 'errors.server');
+        expect(store.loading, isFalse);
+      });
+    });
+
+    group('completeProviderPayment', () {
+      test(
+        'sends the payment id and the trimmed reference, then reloads',
+        () async {
+          final row = providerPaymentRow(id: 9);
+          await loadedProvider([row], status: PaymentStatus.pending);
+          api.providerRows = [
+            providerPaymentRow(id: 9, status: PaymentStatus.completed),
+          ];
+
+          store.completeProviderPayment(row, '  ref-9  ');
+          expect(store.busyProviderPaymentId, 9);
+
+          await settle();
+
+          expect(api.completeCalls, [(paymentId: 9, reference: 'ref-9')]);
+          expect(api.providerPaymentCalls.length, 2);
+          expect(api.providerPaymentCalls.last.status, PaymentStatus.pending);
+          expect(store.providerPayments, isEmpty);
+          expect(store.notice, 'provider-payments.complete-success');
+          expect(store.providerActionError, isEmpty);
+          expect(store.busyProviderPaymentId, isNull);
+        },
+      );
+
+      test('does nothing when the reference is blank', () async {
+        final row = providerPaymentRow();
+        await loadedProvider([row]);
+
+        store.completeProviderPayment(row, '   ');
+        await settle();
+
+        expect(api.completeCalls, isEmpty);
+        expect(store.busyProviderPaymentId, isNull);
+      });
+
+      test('does nothing when the payment is not pending', () async {
+        final row = providerPaymentRow(status: PaymentStatus.completed);
+        await loadedProvider([row]);
+
+        store.completeProviderPayment(row, 'ref-9');
+        await settle();
+
+        expect(api.completeCalls, isEmpty);
+      });
+
+      test('ignores a second action while one is in progress', () async {
+        final first = providerPaymentRow(id: 9);
+        final second = providerPaymentRow(id: 10);
+        await loadedProvider([first, second]);
+
+        store.completeProviderPayment(first, 'ref-9');
+        store.completeProviderPayment(second, 'ref-10');
+        await settle();
+
+        expect(api.completeCalls, [(paymentId: 9, reference: 'ref-9')]);
+      });
+
+      test('keeps the list and maps the status when the API fails', () async {
+        api.completePaymentError = const ApiException('HTTP 404', status: 404);
+        final row = providerPaymentRow();
+        await loadedProvider([row]);
+
+        store.completeProviderPayment(row, 'ref-9');
+        await settle();
+
+        expect(store.providerActionError, 'errors.http-404');
+        expect(store.notice, isEmpty);
+        expect(store.busyProviderPaymentId, isNull);
+        expect(api.providerPaymentCalls.length, 1);
+      });
+
+      test(
+        'does not use the refund conflict key for a failed completion',
+        () async {
+          api.completePaymentError = const ApiException(
+            'HTTP 409',
+            status: 409,
+            body: {'code': 'PAYMENT_CONFLICT'},
+          );
+          final row = providerPaymentRow();
+          await loadedProvider([row]);
+
+          store.completeProviderPayment(row, 'ref-9');
+          await settle();
+
+          expect(store.providerActionError, 'errors.http-409');
+        },
+      );
+
+      test(
+        'uses provider-payments.action-error for a non API failure',
+        () async {
+          api.completePaymentError = StateError('sin red');
+          final row = providerPaymentRow();
+          await loadedProvider([row]);
+
+          store.completeProviderPayment(row, 'ref-9');
+          await settle();
+
+          expect(store.providerActionError, 'provider-payments.action-error');
+        },
+      );
+    });
+
+    group('refundProviderPayment', () {
+      test('refunds a completed payment, then reloads the list', () async {
+        final row = providerPaymentRow(id: 9, status: PaymentStatus.completed);
+        await loadedProvider([row]);
+
+        store.refundProviderPayment(row);
+        expect(store.busyProviderPaymentId, 9);
+
+        await settle();
+
+        expect(api.providerRefundCalls, [9]);
+        expect(api.refundCalls, isEmpty);
+        expect(api.providerPaymentCalls.length, 2);
+        expect(store.notice, 'provider-payments.refund-success');
+        expect(store.providerActionError, isEmpty);
+        expect(store.busyProviderPaymentId, isNull);
+      });
+
+      test('does nothing when the payment is pending', () async {
+        final row = providerPaymentRow(status: PaymentStatus.pending);
+        await loadedProvider([row]);
+
+        store.refundProviderPayment(row);
+        await settle();
+
+        expect(api.providerRefundCalls, isEmpty);
+      });
+
+      test('does nothing when the payment is already refunded', () async {
+        final row = providerPaymentRow(status: PaymentStatus.refunded);
+        await loadedProvider([row]);
+
+        store.refundProviderPayment(row);
+        await settle();
+
+        expect(api.providerRefundCalls, isEmpty);
+      });
+
+      test('ignores a second action while one is in progress', () async {
+        final first = providerPaymentRow(
+          id: 9,
+          status: PaymentStatus.completed,
+        );
+        final second = providerPaymentRow(
+          id: 10,
+          status: PaymentStatus.completed,
+        );
+        await loadedProvider([first, second]);
+
+        store.refundProviderPayment(first);
+        store.refundProviderPayment(second);
+        await settle();
+
+        expect(api.providerRefundCalls, [9]);
+      });
+
+      test(
+        'shows the refund conflict key for a PAYMENT_CONFLICT error',
+        () async {
+          api.providerRefundError = const ApiException(
+            'HTTP 409',
+            status: 409,
+            body: {'code': 'PAYMENT_CONFLICT'},
+          );
+          final row = providerPaymentRow(status: PaymentStatus.completed);
+          await loadedProvider([row]);
+
+          store.refundProviderPayment(row);
+          await settle();
+
+          expect(
+            store.providerActionError,
+            'provider-payments.refund-conflict',
+          );
+          expect(store.notice, isEmpty);
+          expect(store.busyProviderPaymentId, isNull);
+        },
+      );
+
+      test('maps the HTTP status for any other failure', () async {
+        api.providerRefundError = const ApiException('HTTP 409', status: 409);
+        final row = providerPaymentRow(status: PaymentStatus.completed);
+        await loadedProvider([row]);
+
+        store.refundProviderPayment(row);
+        await settle();
+
+        expect(store.providerActionError, 'errors.http-409');
+      });
+    });
+  });
 }
