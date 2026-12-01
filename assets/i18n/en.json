@@ -135,8 +135,6 @@
       "reason": {
         "NO_ELIGIBLE_DRIVER": "No eligible drivers are available. Select resources manually.",
         "NO_SUFFICIENT_ELIGIBLE_TANKER": "No eligible tanker has enough capacity. Select resources manually.",
-
-      //*---*
         "RESERVATION_CONFLICT": "Resources have conflicting reservations in that window. Try another window."
       }
     },
