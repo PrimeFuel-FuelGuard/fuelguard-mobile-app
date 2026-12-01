@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fuelguard_mobile_app/iam/application/iam_store.dart';
 import 'package:fuelguard_mobile_app/ordering/application/ordering_store.dart';
+import 'package:fuelguard_mobile_app/ordering/domain/model/order_entity.dart';
 import 'package:fuelguard_mobile_app/ordering/infrastructure/ordering_api.dart';
 import 'package:fuelguard_mobile_app/shared/infrastructure/error_handling_enabled_base_type.dart';
 
@@ -20,6 +21,21 @@ void main() {
   setUp(() => api = FakeOrderingApi());
 
   tearDown(() => store.dispose());
+
+  /// Abre en el store el detalle de [order] (y su [payment], si ya existe) como lo hace la vista.
+  Future<Order> openedOrder({
+    Order? order,
+    Payment? payment,
+    IamStore? iam,
+  }) async {
+    final row = order ?? buyerOrder();
+    api.orderRow = row;
+    api.orderPayment = payment;
+    startAs(iam ?? await buyerIam());
+    store.openOrder(row.id);
+    await settle();
+    return row;
+  }
 
   group('loadPayments', () {
     test('loads the payments of the buyer company', () async {
@@ -274,5 +290,247 @@ void main() {
 
       expect(store.refundError, isEmpty);
     });
+  });
+
+  group('payOrder', () {
+    test('sends the order, company, total and payment method', () async {
+      final order = await openedOrder();
+
+      store.payOrder(order, PaymentMethod.bankTransfer);
+      expect(store.paying, isTrue);
+
+      await settle();
+
+      expect(api.createCalls, [
+        (
+          orderId: 30,
+          companyId: buyerCompanyId,
+          amount: 50.0,
+          method: PaymentMethod.bankTransfer,
+        ),
+      ]);
+      expect(store.payment?.status, PaymentStatus.pending);
+      expect(store.payment?.paymentMethod, PaymentMethod.bankTransfer);
+      expect(store.paying, isFalse);
+      expect(store.paymentError, isEmpty);
+    });
+
+    for (final method in PaymentMethod.values) {
+      test('accepts the payment method $method', () async {
+        final order = await openedOrder();
+
+        store.payOrder(order, method);
+        await settle();
+
+        expect(api.createCalls.single.method, method);
+      });
+    }
+
+    test(
+      'does nothing for a payment method that is not in the catalog',
+      () async {
+        final order = await openedOrder();
+
+        store.payOrder(order, 'PAYPAL');
+        await settle();
+
+        expect(api.createCalls, isEmpty);
+        expect(store.paying, isFalse);
+      },
+    );
+
+    for (final total in [0.0, -5.0, double.nan, double.infinity]) {
+      test('does nothing when the order total is $total', () async {
+        final order = await openedOrder(order: buyerOrder(totalPrice: total));
+
+        store.payOrder(order, PaymentMethod.cash);
+        await settle();
+
+        expect(api.createCalls, isEmpty);
+      });
+    }
+
+    test('does nothing when the order is not pending payment', () async {
+      final order = await openedOrder(
+        order: buyerOrder(status: OrderStatus.confirmed),
+      );
+
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls, isEmpty);
+    });
+
+    test('does nothing when the order belongs to another company', () async {
+      final order = await openedOrder(order: buyerOrder(companyId: 99));
+
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls, isEmpty);
+    });
+
+    test('does nothing when the order is not the one loaded', () async {
+      await openedOrder();
+
+      store.payOrder(buyerOrder(id: 31), PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls, isEmpty);
+    });
+
+    test('does nothing when the order already has a payment', () async {
+      final order = await openedOrder(payment: buyerPayment());
+
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls, isEmpty);
+    });
+
+    test('does nothing for a user that is not a buyer', () async {
+      final order = await openedOrder(iam: await providerIam());
+
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls, isEmpty);
+    });
+
+    test('ignores a second call while the payment is being created', () async {
+      final order = await openedOrder();
+
+      store.payOrder(order, PaymentMethod.cash);
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(api.createCalls.length, 1);
+    });
+
+    test('maps the HTTP status when the API fails', () async {
+      api.createPaymentError = const ApiException('HTTP 409', status: 409);
+      final order = await openedOrder();
+
+      store.payOrder(order, PaymentMethod.cash);
+      await settle();
+
+      expect(store.paymentError, 'errors.http-409');
+      expect(store.payment, isNull);
+      expect(store.paying, isFalse);
+    });
+
+    test(
+      'blocks a new attempt after a failure until the payment is read again',
+      () async {
+        api.createPaymentError = const ApiException('HTTP 409', status: 409);
+        final order = await openedOrder();
+        store.payOrder(order, PaymentMethod.cash);
+        await settle();
+        expect(store.paymentReadError, isTrue);
+
+        api.createPaymentError = null;
+        store.payOrder(order, PaymentMethod.cash);
+        await settle();
+        expect(api.createCalls.length, 1);
+
+        store.retryPayment();
+        await settle();
+        expect(store.paymentReadError, isFalse);
+
+        store.payOrder(store.order!, PaymentMethod.cash);
+        await settle();
+        expect(api.createCalls.length, 2);
+        expect(store.payment, isNotNull);
+      },
+    );
+  });
+
+  group('completePayment', () {
+    /// Orden pendiente de pago con su pago `PENDING` ya cargado.
+    Future<void> orderWithPendingPayment() async {
+      await openedOrder(payment: buyerPayment(id: 9));
+    }
+
+    test(
+      'sends the payment id and the trimmed transaction reference',
+      () async {
+        await orderWithPendingPayment();
+
+        store.completePayment(30, '  ref-1  ');
+        expect(store.paying, isTrue);
+
+        await settle();
+
+        expect(api.completeCalls, [(paymentId: 9, reference: 'ref-1')]);
+        expect(store.payment?.status, PaymentStatus.completed);
+        expect(store.payment?.transactionReference, 'ref-1');
+        expect(store.paying, isFalse);
+        expect(store.paymentError, isEmpty);
+      },
+    );
+
+    test('reloads the order, which the backend leaves as PAID', () async {
+      await orderWithPendingPayment();
+      expect(store.order?.status, OrderStatus.pendingPayment);
+
+      store.completePayment(30, 'ref-1');
+      await settle();
+
+      expect(api.orderCalls, 2);
+      expect(store.order?.status, OrderStatus.paid);
+    });
+
+    test('does nothing when the reference is blank', () async {
+      await orderWithPendingPayment();
+
+      store.completePayment(30, '   ');
+      await settle();
+
+      expect(api.completeCalls, isEmpty);
+      expect(store.paying, isFalse);
+    });
+
+    test('does nothing when the order has no payment yet', () async {
+      await openedOrder();
+
+      store.completePayment(30, 'ref-1');
+      await settle();
+
+      expect(api.completeCalls, isEmpty);
+    });
+
+    test('does nothing when the payment is already completed', () async {
+      await openedOrder(payment: buyerPayment(status: PaymentStatus.completed));
+
+      store.completePayment(30, 'ref-1');
+      await settle();
+
+      expect(api.completeCalls, isEmpty);
+    });
+
+    test('does nothing for an order that is not the one open', () async {
+      await orderWithPendingPayment();
+
+      store.completePayment(31, 'ref-1');
+      await settle();
+
+      expect(api.completeCalls, isEmpty);
+    });
+
+    test(
+      'keeps the payment pending and maps the status when the API fails',
+      () async {
+        api.completePaymentError = const ApiException('HTTP 404', status: 404);
+        await orderWithPendingPayment();
+
+        store.completePayment(30, 'ref-1');
+        await settle();
+
+        expect(store.paymentError, 'errors.http-404');
+        expect(store.payment?.status, PaymentStatus.pending);
+        expect(store.paying, isFalse);
+        expect(api.orderCalls, 1);
+      },
+    );
   });
 }
