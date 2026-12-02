@@ -46,4 +46,5 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
-.vscode/
+config.bat
+node_modules
