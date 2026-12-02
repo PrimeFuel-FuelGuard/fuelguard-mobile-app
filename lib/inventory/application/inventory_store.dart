@@ -24,17 +24,20 @@ class InventoryStore extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get error => _error;
 
+  /// Limpia el último mensaje de error y notifica a los listeners de la vista.
   void clearError() {
     _error = null;
     notifyListeners();
   }
 
+  /// Marca el inicio de una operación asíncrona reiniciando cualquier error previo.
   void _start() {
     _isLoading = true;
     _error = null;
     notifyListeners();
   }
 
+  /// Registra el error capturado (usando el mensaje tipado de [ApiException] si existe).
   void _fail(Object e) {
     _error = e is ApiException && e.message.isNotEmpty
         ? e.message
@@ -43,11 +46,13 @@ class InventoryStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Finaliza el estado de carga y actualiza los widgets suscritos.
   void _done() {
     _isLoading = false;
     notifyListeners();
   }
 
+  /// Carga el directorio de proveedores para mapear su id a su nombre visible.
   Future<void> loadProviders() async {
     try {
       final providers = await _api.getProviders();
@@ -58,6 +63,7 @@ class InventoryStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Obtiene todos los productos del catálogo o los filtra por [providerId] si se indica.
   Future<void> loadAllProducts([int? providerId]) async {
     _start();
     try {

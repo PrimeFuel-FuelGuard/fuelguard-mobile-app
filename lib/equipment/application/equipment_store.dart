@@ -6,6 +6,7 @@ import '../../shared/infrastructure/error_handling_enabled_base_type.dart';
 import '../domain/model/equipment_entity.dart';
 import '../infrastructure/equipment_api.dart';
 
+/// Política de reposición por defecto aplicada a tanques sin configuración previa.
 const _defaultPolicy = RefillPolicy(
   lowLevelPercent: 20,
   hysteresisPercent: 10,
@@ -45,19 +46,29 @@ class EquipmentStore extends ChangeNotifier {
 
   /// Cuenta interna de la organización activa; el comprador nunca la registra ni ve su id.
   Customer? get customer => _customer;
+
+  /// Sitios (estaciones o plantas) registrados para la cuenta del comprador.
   List<Site> get sites => _sites;
+
+  /// Tanques asociados al sitio seleccionado o a la organización activa.
   List<Tank> get tanks => _tanks;
   String? get error => _error;
   bool get loading => _loading;
   bool get creatingSite => _creatingSite;
   bool get creatingTank => _creatingTank;
+
+  /// Tanque actualmente seleccionado en la vista de detalle.
   Tank? get tank => _tank;
   List<IdName> get providers => _providers;
+
+  /// Política de reposición automática vigente para el tanque seleccionado.
   RefillPolicy? get policy => _policy;
   bool get policyReady => _policyReady;
   bool get savingPolicy => _savingPolicy;
   bool get policySaved => _policySaved;
   List<ProductRef> get products => _products;
+
+  /// Historial de episodios de reposición registrados para el tanque seleccionado.
   List<RefillEpisode> get episodes => _episodes;
 
   static const _unresolved = ApiException('equipment.customer-unresolved');

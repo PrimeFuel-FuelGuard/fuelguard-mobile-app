@@ -29,6 +29,7 @@ class _GeofenceFormState extends State<GeofenceForm> {
     super.dispose();
   }
 
+  /// Convierte el texto ingresado a número decimal aceptando coma o punto.
   static double? _parse(TextEditingController c) =>
       double.tryParse(c.text.trim().replaceAll(',', '.'));
 
@@ -36,21 +37,25 @@ class _GeofenceFormState extends State<GeofenceForm> {
   double? get _lng => _parse(_longitude);
   double? get _rad => _parse(_radius);
 
+  /// Valida que la latitud esté dentro del rango geográfico estándar [-90, 90].
   bool get _latInvalid {
     final v = _lat;
     return v != null && (!v.isFinite || v < -90 || v > 90);
   }
 
+  /// Valida que la longitud esté dentro del rango geográfico estándar [-180, 180].
   bool get _lngInvalid {
     final v = _lng;
     return v != null && (!v.isFinite || v < -180 || v > 180);
   }
 
+  /// Valida que el radio de la geocerca sea un valor finito estrictamente positivo (en metros).
   bool get _radInvalid {
     final v = _rad;
     return v != null && (!v.isFinite || v <= 0);
   }
 
+  /// Indica si todos los campos requeridos están completos y cumplen las reglas de rango.
   bool get _valid =>
       _lat != null &&
       _lng != null &&
@@ -59,6 +64,7 @@ class _GeofenceFormState extends State<GeofenceForm> {
       !_lngInvalid &&
       !_radInvalid;
 
+  /// Persiste la geocerca de la entrega en el store y muestra el aviso de confirmación si aplica.
   Future<void> _save() async {
     await widget.store.saveGeofence(
       widget.id,
